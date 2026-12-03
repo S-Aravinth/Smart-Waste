@@ -1,1 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Waste Segregation - Created by PANDIPRAJESH</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 22px 14px; font-family: Arial, sans-serif;
+      background: #f1f5f9; color: #172033; text-align: center;
+    }
+    .container {
+      max-width: 720px; margin: auto; padding: 22px;
+      background: #fff; border-radius: 18px;
+      box-shadow: 0 8px 28px rgba(0,0,0,.09);
+    }
+    h1 { color: #087443; margin: 0 0 8px; }
+    .creator { color: #475569; font-weight: bold; }
+    video {
+      width: 100%; max-height: 360px; background: #111;
+      border-radius: 12px; margin: 12px 0; object-fit: cover;
+    }
+    button {
+      border: 0; border-radius: 9px; padding: 12px 16px; margin: 5px;
+      color: white; background: #087443; font-size: 15px; cursor: pointer;
+    }
+    button.blue { background: #2563eb; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    #status { min-height: 24px; color: #475569; }
+    .grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px; margin-top: 18px;
+    }
+    .waste-card {
+      min-height: 112px; padding: 18px 10px; border: 2px solid #cbd5e1;
+      border-radius: 14px; background: #f8fafc; color: #334155;
+      font-size: 18px; font-weight: bold; cursor: pointer;
+      transition: .15s ease;
+    }
+    .waste-card .emoji { display: block; font-size: 30px; margin-bottom: 7px; }
+    .waste-card.detected {
+      color: #fff; background: #16a34a; border-color: #15803d;
+      box-shadow: 0 0 0 3px rgba(22,163,74,.16);
+    }
+    .waste-card:disabled { opacity: 1; }
+    .hint { color: #64748b; font-size: 13px; line-height: 1.5; }
+    #result {
+      margin-top: 18px; padding: 16px; border-radius: 12px;
+      background: #f0fdf4; min-height: 75px;
+    }
+    #result strong { color: #087443; font-size: 21px; }
+    @media (max-width: 420px) {
+      .container { padding: 16px; }
+      .waste-card { font-size: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>♻️ Smart Waste Segregation</h1>
+    <p>Detect paper, plastic, glass and metal waste.</p>
+    <p class="creator">Created by PANDIPRAJESH</p>
 
+    <video id="camera" autoplay playsinline muted></video>
+    <div>
+      <button onclick="startCamera()">Start Camera</button>
+      <button class="blue" onclick="switchCamera()">Switch Camera</button>
+      <button onclick="detectWaste()">Detect Waste</button>
+    </div>
+    <p id="status">Start the camera and press Detect Waste.</p>
+
+    <h3>Waste Categories</h3>
+    <p class="hint">The detected category turns green. Tap the green category to hear it in English and Tamil.</p>
+
+    <div class="grid">
+      <button class="waste-card" id="card-paper" onclick="speakCategory('paper')">
+        <span class="emoji">📄</span>PAPER
+      </button>
+      <button class="waste-card" id="card-plastic" onclick="speakCategory('plastic')">
+        <span class="emoji">🧴</span>PLASTIC
+      </button>
+      <button class="waste-card" id="card-glass" onclick="speakCategory('glass')">
+        <span class="emoji">🍾</span>GLASS
+      </button>
+      <button class="waste-card" id="card-metal" onclick="speakCategory('metal')">
+        <span class="emoji">🥫</span>METAL
+      </button>
+    </div>
+
+    <section id="result" aria-live="polite">
+      <strong id="category">Waiting for detection</strong>
+      <p id="instructions">The disposal instruction will appear here.</p>
+    </section>
+  </main>
+
+<script>
+  // Keep the Roboflow API key private in your Cloudflare Worker.
+  const WORKER_URL = "https://smart-waste-api.akthalaak2003.workers.dev/";
+
+  const video = document.getElementById("camera");
+  const statusText = document.getElementById("status");
+  const categoryText = document.getElementById("category");
+  const instructions = document.getElementById("instructions");
+
+  let cameraStream = null;
+  let facingMode = "environment";
+  let detectedCategory = null;
+
+  const wasteInfo = {
+    paper: {
+      label: "PAPER",
+      en: "This is paper waste. Put it in the paper recycling bin.",
+      ta: "இது காகிதக் கழிவு. காகித மறுசுழற்சி தொட்டியில் போடுங்கள்."
+    },
+    plastic: {
+      label: "PLASTIC",
+      en: "This is plastic waste. Put it in the plastic recycling bin.",
+      ta: "இது பிளாஸ்டிக் கழிவு. பிளாஸ்டிக் மறுசுழற்சி தொட்டியில் போடுங்கள்."
+    },
+    glass: {
+      label: "GLASS",
+      en: "This is glass waste. Handle it carefully and put it in the glass recycling bin.",
+      ta: "இது கண்ணாடிக் கழிவு. கவனமாக கையாள்ந்து கண்ணாடி மறுசுழற்சி தொட்டியில் போடுங்கள்."
+    },
+    metal: {
+      label: "METAL",
+      en: "This is metal waste. Put it in the metal recycling bin.",
+      ta: "இது உலோகக் கழிவு. உலோக மறுசுழற்சி தொட்டியில் போடுங்கள்."
+    }
+  };
+
+  async function startCamera() {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Camera access needs a secure HTTPS website.");
+      }
+      if (cameraStream) cameraStream.getTracks().forEach(track => track.stop());
+      cameraStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facingMode } }, audio: false
+      });
+      video.srcObject = cameraStream;
+      statusText.textContent = "Camera is ready.";
+    } catch (error) {
+      statusText.textContent = "Camera error: " + error.message;
+    }
+  }
+
+  async function switchCamera() {
+    facingMode = facingMode === "environment" ? "user" : "environment";
+    await startCamera();
+  }
+
+  function normalizeClass(name) {
+    const value = String(name || "").toLowerCase().trim();
+    if (value.includes("paper")) return "paper";
+    if (value.includes("plastic")) return "plastic";
+    if (value.includes("glass")) return "glass";
+    if (value.includes("metal")) return "metal";
+    return null;
+  }
+
+  function extractPrediction(data) {
+    if (!data || typeof data !== "object") return null;
+
+    const direct = normalizeClass(data.top || data.predicted_label);
+    if (direct) return direct;
+
+    if (Array.isArray(data.predicted_classes) && data.predicted_classes.length) {
+      const key = normalizeClass(data.predicted_classes[0]);
+      if (key) return key;
+    }
+
+    if (Array.isArray(data.predictions) && data.predictions.length) {
+      const best = data.predictions.reduce((a, b) =>
+        (Number(b.confidence) || 0) > (Number(a.confidence) || 0) ? b : a
+      );
+      return normalizeClass(best.class || best.label || best.name);
+    }
+
+    if (data.predictions && typeof data.predictions === "object") {
+      return normalizeClass(data.predictions.top || data.predictions.class);
+    }
+    return null;
+  }
+
+  function showDetectedCategory(key) {
+    detectedCategory = key;
+    Object.keys(wasteInfo).forEach(name => {
+      const card = document.getElementById("card-" + name);
+      card.classList.toggle("detected", name === key);
+    });
+    categoryText.textContent = "Detected: " + wasteInfo[key].label;
+    instructions.textContent = "Tap the green " + wasteInfo[key].label +
+      " box to hear the instructions in English and Tamil.";
+  }
+
+  function speakBoth(textEnglish, textTamil) {
+    if (!("speechSynthesis" in window)) {
+      statusText.textContent = "Speech playback is not supported in this browser.";
+      return;
+    }
+    window.speechSynthesis.cancel();
+
+    const english = new SpeechSynthesisUtterance(textEnglish);
+    english.lang = "en-IN";
+    english.rate = 0.9;
+
+    const tamil = new SpeechSynthesisUtterance(textTamil);
+    tamil.lang = "ta-IN";
+    tamil.rate = 0.9;
+
+    english.onend = () => window.speechSynthesis.speak(tamil);
+    window.speechSynthesis.speak(english);
+  }
+
+  function speakCategory(key) {
+    if (!detectedCategory) {
+      statusText.textContent = "Detect a waste item first.";
+      return;
+    }
+    if (key !== detectedCategory) {
+      statusText.textContent = "Only the green detected category can be played.";
+      return;
+    }
+    const info = wasteInfo[key];
+    speakBoth(info.en, info.ta);
+    statusText.textContent = "Playing " + info.label + " instructions in English and Tamil.";
+  }
+
+  async function detectWaste() {
+    if (!cameraStream || !video.videoWidth) {
+      statusText.textContent = "Please start the camera first.";
+      return;
+    }
+
+    statusText.textContent = "Detecting waste...";
+    categoryText.textContent = "Detecting...";
+    instructions.textContent = "";
+
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      const base64Image = canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
+
+      const response = await fetch(WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: base64Image })
+      });
+
+      const responseText = await response.text();
+      let result;
+      try { result = JSON.parse(responseText); }
+      catch { throw new Error("Server returned an invalid response."); }
+
+      if (!response.ok) {
+        throw new Error(result.error || "Detection failed (" + response.status + ").");
+      }
+
+      const key = extractPrediction(result);
+      if (!key || !wasteInfo[key]) {
+        detectedCategory = null;
+        Object.keys(wasteInfo).forEach(name =>
+          document.getElementById("card-" + name).classList.remove("detected")
+        );
+        categoryText.textContent = "Not identified";
+        instructions.textContent = "Show one paper, plastic, glass or metal item clearly and try again.";
+        statusText.textContent = "No matching category detected.";
+        return;
+      }
+
+      showDetectedCategory(key);
+      statusText.textContent = "Detection successful. Tap the green category to hear English and Tamil.";
+    } catch (error) {
+      categoryText.textContent = "Detection failed";
+      instructions.textContent = error.message;
+      statusText.textContent = "Check your internet connection and Cloudflare Worker setup.";
+    }
+  }
+
+  window.addEventListener("beforeunload", () => {
+    if (cameraStream) cameraStream.getTracks().forEach(track => track.stop());
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  });
+</script>
+</body>
+</html>
