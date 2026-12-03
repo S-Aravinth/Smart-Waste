@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Waste Detection</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:18px;background:#f3f6f8;color:#17212b;font-family:Arial,sans-serif}.app{max-width:720px;margin:auto}header{text-align:center}h1{color:#14532d}.panel{background:white;padding:18px;border-radius:15px;margin:14px 0;box-shadow:0 4px 18px #10203012}video{width:100%;max-height:420px;object-fit:cover;background:#111;border-radius:12px}.buttons{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}button{border:0;border-radius:9px;padding:12px 16px;background:#166534;color:white;font-weight:bold}button.secondary{background:#334155}button:disabled{opacity:.5}.status{margin-top:12px;min-height:22px;color:#475569;font-size:14px}.result{text-align:center;padding:20px;border:2px dashed #cbd5df;border-radius:12px}.emoji{font-size:48px}.hint{font-size:13px;color:#64748b;line-height:1.5}.note{font-size:13px;background:#eff6ff;padding:12px;border-radius:8px}
+</style></head>
+<body><main class="app">
+<header><h1>♻️ Smart Waste Detection</h1><p>Scan waste and find the correct dustbin</p></header>
+<section class="panel"><h3>1. Scan the waste</h3>
+<video id="camera" autoplay playsinline muted></video><canvas id="canvas" hidden></canvas>
+<div class="buttons"><button id="startBtn">Start camera</button><button id="switchBtn" class="secondary" disabled>Switch camera</button><button id="scanBtn" disabled>Detect waste</button></div>
+<p class="hint">Open using your GitHub Pages HTTPS link and allow camera permission.</p><div id="status" class="status">Camera is not started.</div></section>
+<section class="panel"><h3>2. Detection result</h3><div class="result" aria-live="polite"><div id="emoji" class="emoji">📷</div><h2 id="binName">Waiting for scan</h2><p id="detail">Point the camera at one item and tap Detect waste.</p><p id="confidence"></p></div>
+<div class="buttons"><button id="speakBtn" class="secondary" disabled>🔊 Speak result</button></div></section>
+<section class="panel"><p class="note">Images are sent to your Cloudflare Worker, which forwards them to Roboflow. Your API key stays in the Cloudflare secret and is not included in this HTML file.</p></section>
+</main>
+<script>
+(()=>{
+const WORKER_URL="https://smart-waste-api.akthalaak2003.workers.dev/";
+const video=document.getElementById("camera"),canvas=document.getElementById("canvas"),ctx=canvas.getContext("2d");
+const statusEl=document.getElementById("status"),startBtn=document.getElementById("startBtn"),switchBtn=document.getElementById("switchBtn"),scanBtn=document.getElementById("scanBtn"),speakBtn=document.getElementById("speakBtn");
+let stream=null,facingMode="environment",lastSpeech="";
+const status=s=>statusEl.textContent=s;
+async function startCamera(){
+ if(!navigator.mediaDevices?.getUserMedia){status("Camera requires HTTPS and a supported browser.");return}
+ stopCamera();
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facingMode},width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();scanBtn.disabled=false;switchBtn.disabled=false;status("Camera ready. Place one waste item clearly in the frame.")}
+ catch(e){status("Camera error: "+e.message)}
+}
+function stopCamera(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null}
+function categoryOf(label){const s=String(label||"").toLowerCase().replace(/[_-]/g," ");if(/paper|cardboard|carton|newspaper/.test(s))return"paper";if(/bio|organic|food|vegetable|fruit|compost/.test(s))return"bio";if(/glass|bottle|jar/.test(s))return"glass";return null}
+function predictionOf(d){
+ if(typeof d.top==="string")return{label:d.top,confidence:d.confidence??d.top_confidence};
+ if(Array.isArray(d.predicted_classes)&&d.predicted_classes.length)return{label:d.predicted_classes[0],confidence:d.predictions?.[0]?.confidence};
+ if(Array.isArray(d.predictions)&&d.predictions.length){const p=d.predictions.reduce((a,b)=>Number(b.confidence||0)>Number(a.confidence||0)?b:a);return{label:p.class||p.class_name||p.label,confidence:p.confidence}}
+ if(d.predicted_label)return{label:d.predicted_label,confidence:d.confidence};return null
+}
+function showResult(type,confidence){
+ const info={paper:{emoji:"📄",en:"PAPER WASTE BIN",ta:"காகிதக் குப்பைத் தொட்டி",detail:"Put paper, newspaper or cardboard in the paper bin."},bio:{emoji:"🍃",en:"BIO WASTE BIN",ta:"மக்கும் குப்பைத் தொட்டி",detail:"Put food scraps, fruit peels and vegetable waste in the bio bin."},glass:{emoji:"🍾",en:"GLASS WASTE BIN",ta:"கண்ணாடிக் குப்பைத் தொட்டி",detail:"Put glass bottles and jars in the glass bin. Handle broken glass carefully."}}[type];
+ document.getElementById("emoji").textContent=info.emoji;document.getElementById("binName").textContent=info.en+" / "+info.ta;document.getElementById("detail").textContent=info.detail;
+ document.getElementById("confidence").textContent=Number.isFinite(Number(confidence))?"Model confidence: "+(Number(confidence)*100).toFixed(1)+"%":"";lastSpeech=info.en+". "+info.ta+". "+info.detail;speakBtn.disabled=false
+}
+async function detectWaste(){
+ if(!video.videoWidth){status("Start the camera first.");return}scanBtn.disabled=true;speakBtn.disabled=true;status("Sending image to your secure backend...");
+ try{
+  const scale=Math.min(1,960/video.videoWidth);canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);ctx.drawImage(video,0,0,canvas.width,canvas.height);
+  const image=canvas.toDataURL("image/jpeg",.82).split(",")[1];
+  const response=await fetch(WORKER_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image})});
+  const raw=await response.text();let data;try{data=JSON.parse(raw)}catch{throw new Error("Backend returned non-JSON response (HTTP "+response.status+")")}
+  if(!response.ok)throw new Error(data.error||data.message||("Backend HTTP "+response.status));
+  const p=predictionOf(data);if(!p?.label){console.log("Roboflow response:",data);throw new Error("Prediction format not recognised. Share the response details with secrets hidden.")}
+  const type=categoryOf(p.label);
+  if(type){showResult(type,p.confidence);status("Detection complete.")}
+  else{document.getElementById("emoji").textContent="❓";document.getElementById("binName").textContent="Category not supported";document.getElementById("detail").textContent="Model predicted: "+p.label+". App supports paper, bio and glass.";document.getElementById("confidence").textContent="";lastSpeech="Category not supported. Model predicted "+p.label;speakBtn.disabled=false;status("Prediction received, but this class is not mapped to your bins.")}
+ }catch(e){status("Detection error: "+e.message);console.error(e)}finally{scanBtn.disabled=false}
+}
+function speakResult(){if(!lastSpeech||!("speechSynthesis"in window)){status("Speech output not supported.");return}speechSynthesis.cancel();const en=new SpeechSynthesisUtterance(lastSpeech);en.lang="en-IN";en.rate=.88;speechSynthesis.speak(en);const ta=lastSpeech.match(/காகிதக் குப்பைத் தொட்டி|மக்கும் குப்பைத் தொட்டி|கண்ணாடிக் குப்பைத் தொட்டி/);if(ta){const t=new SpeechSynthesisUtterance(ta[0]);t.lang="ta-IN";t.rate=.85;speechSynthesis.speak(t)}}
+startBtn.addEventListener("click",startCamera);switchBtn.addEventListener("click",async()=>{facingMode=facingMode==="environment"?"user":"environment";await startCamera()});scanBtn.addEventListener("click",detectWaste);speakBtn.addEventListener("click",speakResult);window.addEventListener("pagehide",stopCamera);
+})();
+</script></body></html>
